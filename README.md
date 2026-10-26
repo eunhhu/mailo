@@ -2,7 +2,7 @@
 
 # Mailo
 
-**A single-user Gmail webmail client you can self-host.**
+**A self-hosted, single-user Gmail webmail client.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Bun](https://img.shields.io/badge/runtime-Bun-F9F1E1?logo=bun&logoColor=black)](https://bun.sh/)
@@ -12,180 +12,130 @@
 
 </div>
 
----
+Mailo is a lightweight webmail UI for one Gmail account, for people who want a minimal, keyboard-driven inbox they can run on their own server. It signs in with Google OAuth2, keeps the tokens encrypted in PostgreSQL, and proxies the Gmail API through a small Bun/Elysia backend.
 
-## Overview
-
-Mailo is a lightweight webmail UI for **one Gmail account**. It authenticates with Google via OAuth2, stores the resulting tokens encrypted in Postgres, and talks to the Gmail API from a small Bun/Elysia backend. The frontend is a SolidJS SPA that looks and feels like a minimal Gmail / Hey-style inbox: keyboard shortcuts, sidebar folders, swipe gestures on mobile, batch selection, and search.
-
-A simple **app password** gate sits in front of OAuth, so even if you expose the service publicly only someone with that password can start a Gmail session.
+**Status:** Prototype. Reading, searching, triaging, and plain-text sending work; HTML compose, attachments, drafts, push notifications, and multi-user support are not implemented.
 
 ## Features
 
-### Mail
+- Inbox, Starred, Sent, Archive, Spam, Trash, and All Mail views
+- Server-side search using Gmail's own query syntax
+- Message view in a sandboxed iframe (`srcdoc`, no `allow-scripts`) with auto-resize
+- Plain-text compose via `gmail.send`
+- Batch actions: archive, trash/untrash, spam/unspam, star/unstar, read/unread, move to inbox, permanent delete
+- Keyboard shortcuts (`j`/`k`, `e`, `#`, `/`, …), mobile swipe gestures, long-press multi-select, toasts
+- App-password gate in front of the OAuth flow, so a public deployment still needs a shared secret to start a session
+- OAuth `state` cookie check on callback; tokens encrypted at rest with AES-256-GCM
+- Per-session rate limiting (60 requests / 60 s on message routes, 5 / 60 s on the password gate)
 
-- **Full inbox surface** — Inbox / Starred / Sent / Archive / Spam / Trash / All Mail.
-- **Server-side search** — anything valid in Gmail's search box is accepted.
-- **Message view** — sandboxed iframe (`srcdoc`, no `allow-scripts`) with auto-resize via `ResizeObserver`.
-- **Compose** — plain-text outbound mail via `gmail.send`.
-- **Batch actions** — archive, trash, untrash, spam/unspam, star/unstar, mark read/unread, move-to-inbox.
-- **Permanent delete** — `DELETE` on the Gmail API, reachable from the Trash folder.
+## How it works
 
-### UX
+- `src/index.ts` boots an Elysia server, mounts `/auth` and `/api/messages`, and serves the built SPA from `frontend/dist/`.
+- `src/auth/` handles the Google OAuth2 flow (`google-oauth.ts`), session middleware, the in-memory rate limiter, and `token-manager.ts`, which encrypts/decrypts refresh and access tokens with a key derived from `SESSION_SECRET` (SHA-256).
+- `src/db/` holds the `postgres` client and the schema applied by `bun run setup-db`.
+- `src/gmail/client.ts` wraps the Gmail REST API (list, get with base64url body decoding, send, label modifications, delete).
+- `frontend/` is a SolidJS single-page app (Vite) with routes for the inbox list, message detail, and compose, plus an in-memory list/detail cache so re-entering a folder is instant.
 
-- **Keyboard shortcuts** in the inbox (`j`/`k` to move, `e` to archive, `#` to trash, `/` to search, etc.).
-- **Swipe gestures** on mobile for archive / trash.
-- **Long-press + tap to multi-select**, then apply an action from the batch toolbar.
-- **Toasts** for every mutation (with an undo-ish "moved to …" feedback).
-- **Skip-link** + focus-trap sidebar for keyboard users.
-- **In-memory list & detail cache** so re-entering a folder is instant.
+## Tech stack
 
-### Backend & security
-
-- **OAuth2 with Google** (`gmail.modify` + `gmail.send` scopes).
-- **`state` cookie** verified on the OAuth callback (login CSRF mitigation).
-- **OAuth tokens encrypted at rest** with AES-256-GCM (key derived from `SESSION_SECRET` via SHA-256).
-- **Per-session rate limit** on Gmail API endpoints (60 req / 60 s) and a stricter one on the password gate.
-- **Base64url body decoding** with padding correction for Gmail bodies that omit `=`.
-- **Session cookies** are HttpOnly + SameSite=Lax + Secure in production.
-
-## Stack
-
-| Layer | Tech |
-|---|---|
-| Runtime | [Bun](https://bun.sh/) |
-| Backend | [Elysia](https://elysiajs.com/) |
-| Database | PostgreSQL (`postgres` client) |
-| Frontend | [SolidJS](https://www.solidjs.com/) + [@solidjs/router](https://docs.solidjs.com/solid-router) + [@motionone/solid](https://motion.dev/solid) |
-| Bundler | Vite |
-| Lint / format | [Biome](https://biomejs.dev/) |
+- Runtime/Language: Bun, TypeScript
+- Backend: Elysia, `@elysiajs/cors`, `postgres`
+- Frontend: SolidJS, `@solidjs/router`, `@motionone/solid`, Vite
+- Storage: PostgreSQL 17 (docker-compose for local development)
+- Infra/Tooling: Biome (lint/format), GitHub Actions CI (`.github/workflows/ci.yml`), systemd unit, `bun build --compile` single binary
 
 ## Getting started
 
-### 1. Create a Google Cloud OAuth client
+### Requirements
 
-- Enable the **Gmail API** in a Google Cloud project.
-- Create an **OAuth 2.0 Client ID** (type: "Web application").
-- Add `http://localhost:8380/auth/callback` (and your prod URL) as an authorized redirect URI.
-- Copy the client ID + secret.
+- Bun 1.2+
+- Docker (for the local PostgreSQL container) or an existing PostgreSQL instance
+- A Google Cloud project with the Gmail API enabled and an OAuth 2.0 "Web application" client whose authorized redirect URI is `<BASE_URL>/auth/callback` (for local development: `http://localhost:8380/auth/callback`)
 
-### 2. Configure the environment
-
-```bash
-cp .env.example .env
-# then edit .env:
-#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI
-#   APP_PASSWORD        -> the password that gates the login page
-#   SESSION_SECRET      -> >= 32 bytes of random data (used to encrypt tokens)
-#   BASE_URL            -> public URL of the server
-```
-
-Generate a strong session secret:
+### Install
 
 ```bash
-openssl rand -hex 32
-```
-
-### 3. Start Postgres
-
-```bash
-docker compose up -d
-```
-
-This starts Postgres 17 on `localhost:5433` with the credentials in `.env.example`.
-
-### 4. Install dependencies and initialise the DB
-
-```bash
+cp .env.example .env        # fill in Google client, APP_PASSWORD, SESSION_SECRET, BASE_URL
+openssl rand -hex 32        # use the output as SESSION_SECRET
+docker compose up -d        # PostgreSQL 17 on localhost:5433
 bun install
 cd frontend && bun install && cd ..
-bun run setup-db
+bun run setup-db            # applies src/db/schema.ts
 ```
 
-### 5. Run in development
+### Run
+
+Development (two terminals):
 
 ```bash
-# Terminal 1: backend (Elysia, watches src/)
-bun run dev
-
-# Terminal 2: frontend (Vite dev server)
-cd frontend
-bun run dev
+bun run dev                 # backend with --watch on src/
+cd frontend && bun run dev  # Vite dev server on http://localhost:5173
 ```
 
-Open http://localhost:5173/, enter the `APP_PASSWORD`, then sign in with Google.
+Open the frontend, enter the `APP_PASSWORD`, then sign in with Google.
 
-### 6. Production build
+Production:
 
 ```bash
-bun run build
+bun run build               # builds frontend/dist and compiles ./mailo-server
 ```
 
-This runs `scripts/build.sh`, which:
+Deploy `mailo-server`, `frontend/dist/`, and `.env` to the directory referenced by `systemd/webmail.service`, then enable the unit.
 
-1. Builds the SolidJS app to `frontend/dist/`.
-2. Compiles the backend into a single executable at `./mailo-server` via `bun build --compile`.
+Other scripts: `bun run lint`, `bun run lint:fix`, `bun run typecheck`.
 
-Deploy `mailo-server`, `frontend/dist/`, `.env`, and the systemd unit at `systemd/webmail.service` to `/opt/webmail/`.
+## Project structure
 
-## Configuration reference
+```
+src/
+  index.ts        Elysia app, static serving, route mounting
+  config.ts       environment variable loading/validation
+  auth/           Google OAuth2, session middleware, rate limiter, token encryption
+  db/             postgres client and schema
+  gmail/          Gmail API client and types
+  routes/         /auth and /api/messages handlers
+frontend/         SolidJS + Vite single-page app
+scripts/          build.sh (frontend build + bun compile), setup-db.ts
+systemd/          webmail.service unit for production
+docker-compose.yml  local PostgreSQL 17
+```
 
-All settings come from environment variables (see `.env.example`):
+## Configuration
 
-| Variable | Purpose |
-|---|---|
-| `DATABASE_URL` | `postgres://…` connection string. |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Google OAuth client. |
-| `APP_PASSWORD` | Gate in front of the OAuth flow. |
-| `SESSION_SECRET` | Used as the HMAC / cookie-signing secret and as input to AES-256-GCM key derivation. Must be long and random. |
-| `PORT`, `HOST` | Listener config. |
-| `BASE_URL` | Public URL of the deployment (used by the CORS / cookie-domain logic). |
+Read by `src/config.ts` (see `.env.example`):
 
-## Scripts
-
-| Script | What it does |
-|---|---|
-| `bun run dev` | Backend dev server (watches `src/`). |
-| `bun run build` | Build frontend + compile backend into `./mailo-server`. |
-| `bun run setup-db` | Applies the schema in `src/db/schema.ts`. |
-| `bun run lint` | Biome (lint + format + organize imports). |
-| `bun run lint:fix` | `biome check --write .`. |
-| `bun run typecheck` | `tsc --noEmit` on both backend and `frontend/`. |
+| Variable | Required | Purpose |
+|---|---|---|
+| `DATABASE_URL` | yes | PostgreSQL connection string |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | yes | Google OAuth client |
+| `APP_PASSWORD` | yes | Shared password that gates the login page |
+| `SESSION_SECRET` | yes | Cookie signing secret and AES-256-GCM key material; use ≥ 32 random bytes |
+| `BASE_URL` | yes | Public URL; `https://` enables `Secure` cookies |
+| `MAIL_FROM` | no | Override the `From` address when sending (defaults to the signed-in account) |
+| `PORT`, `HOST` | no | Listener address (defaults `8380`, `0.0.0.0`) |
 
 ## API surface
 
-All routes live under `/api/messages` and require a valid session cookie. Mutations go through a per-session rate limiter (60 / 60 s).
+All `/api/messages` routes require a session cookie.
 
-| Method & Path | Action |
+| Method & path | Action |
 |---|---|
-| `GET    /api/messages` | List messages (optional `q` = Gmail search query). |
-| `GET    /api/messages/:id` | Fetch full message with decoded body. |
-| `POST   /api/messages/send` | Send a message (`to` / `subject` / `body`). |
-| `POST   /api/messages/:id/archive` | Remove `INBOX` label. |
-| `POST   /api/messages/:id/trash` / `untrash` | Move to Trash / restore. |
-| `POST   /api/messages/:id/spam` / `unspam` | Apply / remove the `SPAM` label. |
-| `POST   /api/messages/:id/star` / `unstar` | Toggle `STARRED`. |
-| `POST   /api/messages/:id/read` / `unread` | Toggle `UNREAD`. |
-| `POST   /api/messages/:id/move-to-inbox` | Re-apply `INBOX`. |
-| `POST   /api/messages/:id/delete` | Permanently delete via Gmail's `DELETE` endpoint. |
-
-Auth flow lives under `/auth`:
-
-| Method & Path | Action |
-|---|---|
-| `POST /auth/password` | Verify `APP_PASSWORD`, set the gate cookie. |
-| `GET  /auth/login` | Redirect to Google's OAuth consent screen with a generated `state`. |
-| `GET  /auth/callback` | Complete OAuth, verify `state`, encrypt + store tokens, set session cookie. |
-| `POST /auth/logout` | Clear session + invalidate tokens. |
-| `GET  /auth/me` | Current user info (for the frontend). |
+| `GET /api/messages` | List messages (`q` = Gmail search query, `maxResults`) |
+| `GET /api/messages/:id` | Fetch a message with decoded body |
+| `POST /api/messages/send` | Send plain-text mail (`to`, `subject`, `body`) |
+| `POST /api/messages/:id/archive`, `trash`, `untrash`, `spam`, `unspam`, `star`, `unstar`, `read`, `unread`, `move-to-inbox` | Label modifications |
+| `POST /api/messages/:id/delete` | Permanent delete |
+| `POST /auth/password` | Verify `APP_PASSWORD`, set gate cookie |
+| `GET /auth/login`, `GET /auth/callback` | Google OAuth2 flow with `state` verification |
+| `POST /auth/logout`, `GET /auth/me` | Session end / current user |
 
 ## Known limitations
 
-- Intended as a **single-user** deployment. The session model stores tokens keyed by the one Google account that logged in most recently.
-- Only plain-text sending is supported (no HTML compose, attachments, or drafts yet).
-- No push notifications — list refreshes are manual or on navigation.
-- `x-forwarded-for` is used as a rate-limit key on the password route. Run Mailo behind a trusted reverse proxy that strips / rewrites that header from external clients.
+- Single-user by design: tokens are stored for the most recently signed-in Google account.
+- Plain-text sending only; no HTML compose, attachments, or drafts.
+- No push notifications; lists refresh on navigation.
+- The password-gate rate limiter keys on `x-forwarded-for` / `x-real-ip`; run behind a trusted reverse proxy that sets those headers.
 
 ## License
 
-Mailo is released under the [MIT License](LICENSE).
+[MIT](LICENSE)
