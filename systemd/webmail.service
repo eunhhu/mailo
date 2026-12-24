@@ -1,6 +1,7 @@
 [Unit]
-Description=Mailo Webmail Server
-After=network.target
+Description=Mailo mail pipeline
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -8,9 +9,17 @@ User=eunhhu
 Group=eunhhu
 WorkingDirectory=/opt/webmail
 ExecStart=/opt/webmail/mailo-server
-EnvironmentFile=/opt/webmail/.env
+# Optional: PORT, HOST and MAILO_* only. Provider keys are registered in the app.
+EnvironmentFile=-/opt/webmail/.env
+Environment=MAILO_DATA_DIR=/opt/webmail/data
 Restart=on-failure
 RestartSec=5
+# Requests in flight get this long to finish before the process is stopped.
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target

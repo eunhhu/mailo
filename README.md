@@ -2,139 +2,118 @@
 
 # Mailo
 
-**A self-hosted, single-user Gmail webmail client.**
+**A self-hosted mail pipeline for development and sales teams.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Bun](https://img.shields.io/badge/runtime-Bun-F9F1E1?logo=bun&logoColor=black)](https://bun.sh/)
 [![Elysia](https://img.shields.io/badge/server-Elysia-8B5CF6)](https://elysiajs.com/)
 [![SolidJS](https://img.shields.io/badge/frontend-SolidJS-2C4F7C?logo=solid&logoColor=white)](https://www.solidjs.com/)
-[![Postgres](https://img.shields.io/badge/store-Postgres-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![SQLite](https://img.shields.io/badge/store-SQLite-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
 </div>
 
-Mailo is a lightweight webmail UI for one Gmail account, for people who want a minimal, keyboard-driven inbox they can run on their own server. It signs in with Google OAuth2, keeps the tokens encrypted in PostgreSQL, and proxies the Gmail API through a small Bun/Elysia backend.
+Upload a CSV of names and addresses, write `hello, {Name}...`, check every row, and send it through the provider you connected. The same pipeline carries follow-up sequences and transactional mail from your own services. It runs as one process with one SQLite file.
 
-**Status:** Prototype. Reading, searching, triaging, and plain-text sending work; HTML compose, attachments, drafts, push notifications, and multi-user support are not implemented.
+The interface is in Korean.
 
-## Features
+**Status:** Prototype. No adapter has been run against a live provider account yet: the Resend flow was tested end to end against a stand-in for its API, the others only against hand-written responses. Send a small list to yourself before a real one.
 
-- Inbox, Starred, Sent, Archive, Spam, Trash, and All Mail views
-- Server-side search using Gmail's own query syntax
-- Message view in a sandboxed iframe (`srcdoc`, no `allow-scripts`) with auto-resize
-- Plain-text compose via `gmail.send`
-- Batch actions: archive, trash/untrash, spam/unspam, star/unstar, read/unread, move to inbox, permanent delete
-- Keyboard shortcuts (`j`/`k`, `e`, `#`, `/`, …), mobile swipe gestures, long-press multi-select, toasts
-- App-password gate in front of the OAuth flow, so a public deployment still needs a shared secret to start a session
-- OAuth `state` cookie check on callback; tokens encrypted at rest with AES-256-GCM
-- Per-session rate limiting (60 requests / 60 s on message routes, 5 / 60 s on the password gate)
+## Quick start
 
-## How it works
-
-- `src/index.ts` boots an Elysia server, mounts `/auth` and `/api/messages`, and serves the built SPA from `frontend/dist/`.
-- `src/auth/` handles the Google OAuth2 flow (`google-oauth.ts`), session middleware, the in-memory rate limiter, and `token-manager.ts`, which encrypts/decrypts refresh and access tokens with a key derived from `SESSION_SECRET` (SHA-256).
-- `src/db/` holds the `postgres` client and the schema applied by `bun run setup-db`.
-- `src/gmail/client.ts` wraps the Gmail REST API (list, get with base64url body decoding, send, label modifications, delete).
-- `frontend/` is a SolidJS single-page app (Vite) with routes for the inbox list, message detail, and compose, plus an in-memory list/detail cache so re-entering a folder is instant.
-
-## Tech stack
-
-- Runtime/Language: Bun, TypeScript
-- Backend: Elysia, `@elysiajs/cors`, `postgres`
-- Frontend: SolidJS, `@solidjs/router`, `@motionone/solid`, Vite
-- Storage: PostgreSQL 17 (docker-compose for local development)
-- Infra/Tooling: Biome (lint/format), GitHub Actions CI (`.github/workflows/ci.yml`), systemd unit, `bun build --compile` single binary
-
-## Getting started
-
-### Requirements
-
-- Bun 1.2+
-- Docker (for the local PostgreSQL container) or an existing PostgreSQL instance
-- A Google Cloud project with the Gmail API enabled and an OAuth 2.0 "Web application" client whose authorized redirect URI is `<BASE_URL>/auth/callback` (for local development: `http://localhost:8380/auth/callback`)
-
-### Install
+Requires Bun 1.4+.
 
 ```bash
-cp .env.example .env        # fill in Google client, APP_PASSWORD, SESSION_SECRET, BASE_URL
-openssl rand -hex 32        # use the output as SESSION_SECRET
-docker compose up -d        # PostgreSQL 17 on localhost:5433
 bun install
-cd frontend && bun install && cd ..
-bun run setup-db            # applies src/db/schema.ts
+cd frontend && bun install && bun run build && cd ..
+bun start
 ```
 
-### Run
+The server prints a setup link on its first run. Open it to create the account, then:
 
-Development (two terminals):
+1. **발송 서비스** → Resend → paste an API key. The key is checked before it is saved.
+2. **발신 주소** → pick a verified domain and type the handle in front of it.
+3. **CSV로 발송** → upload the list, confirm the columns, write the mail, and send.
+
+There are no environment variables for mail. Provider keys, senders, limits and the public URL are registered inside the app; secrets are encrypted at rest and never shown again.
+
+## Sending a list
+
+```csv
+Name,Email,직책
+홍길동,hong@company.com,팀장
+Jane Doe,jane@company.com,
+```
+
+- Any column becomes a variable: `{Name}`, `{직책}`. `{직책|담당자}` supplies a fallback for empty cells.
+- UTF-8 and EUC-KR files are read. People can also be typed in or picked from the address book.
+- The confirmation step shows which column went where, a preview per person, and who is left out and why (bad address, duplicate, opted out, empty variable). Nothing is sent before that step.
+- **Spacing:** with no gap, mail goes out in batches at the provider's speed. With a gap of 10 seconds or 3 minutes, it goes out one at a time, optionally with some variation. The gap can be changed while a send is running.
+- **Queue:** a new list on the same service waits for the ones ahead of it and starts by itself. Lists on different services run side by side.
+
+## Providers
+
+| Provider | Batch | Safe to retry | Delivery events |
+|---|---|---|---|
+| Resend | 100 per request, 5 requests/s | yes | webhook |
+| Amazon SES, Mailgun, SendGrid, Cloudflare Email, Postmark | – | no | webhook |
+| SMTP (Gmail with an app password, any relay) | – | no | – |
+| Practice sandbox | simulated | yes | simulated |
+
+An attempt is recorded before each request. If the answer is lost, providers with idempotency keys are asked again with the same key. For the others the mail is marked **확인 필요** and is not resent, because it may already have gone out.
+
+Adding a provider takes one file in `src/providers/` and a line in `registry.ts`. The connection form is generated from it.
+
+### Cold email
+
+Several providers forbid cold outreach; [Resend's terms](https://resend.com/legal/acceptable-use) do so explicitly. Cold mail is therefore off for those connections until you confirm that you have a separate agreement. Recipient consent, labelling and opt-out rules remain your responsibility.
+
+## What else is in it
+
+- **Routing:** rules by mail type, recipient mailbox provider, domain, sender or tag; in order, by weight, or balanced. A simulator shows where a mail would go.
+- **Sequences:** follow-ups after a delay, in the same thread, with variants; they stop on a reply or an opt-out.
+- **Protection:** daily caps, warm-up, sending hours, one-click unsubscribe, a suppression list, and an automatic pause when bounces or complaints climb.
+- **Replies:** an IMAP mailbox per sender. It is only read; nothing is deleted or marked.
+- **API:** `POST /v1/messages` with an API key and an `Idempotency-Key` header. Examples are on the **개발자** page.
+
+## Deployment
 
 ```bash
-bun run dev                 # backend with --watch on src/
-cd frontend && bun run dev  # Vite dev server on http://localhost:5173
+bun run build     # frontend/dist and ./mailo-server
 ```
 
-Open the frontend, enter the `APP_PASSWORD`, then sign in with Google.
+Copy `mailo-server` and `frontend/dist/` to the server, keeping the relative path, and adapt `systemd/webmail.service`. Put a TLS proxy in front, then enter the public `https://` address under **설정**.
 
-Production:
+The public address is needed for one-click unsubscribe, delivery and bounce events, and open or click tracking. Without it, opt-out requests arrive as mail to the sender's address, and Mailo cannot see bounces, so the automatic pause has nothing to act on.
 
-```bash
-bun run build               # builds frontend/dist and compiles ./mailo-server
-```
-
-Deploy `mailo-server`, `frontend/dist/`, and `.env` to the directory referenced by `systemd/webmail.service`, then enable the unit.
-
-Other scripts: `bun run lint`, `bun run lint:fix`, `bun run typecheck`.
-
-## Project structure
-
-```
-src/
-  index.ts        Elysia app, static serving, route mounting
-  config.ts       environment variable loading/validation
-  auth/           Google OAuth2, session middleware, rate limiter, token encryption
-  db/             postgres client and schema
-  gmail/          Gmail API client and types
-  routes/         /auth and /api/messages handlers
-frontend/         SolidJS + Vite single-page app
-scripts/          build.sh (frontend build + bun compile), setup-db.ts
-systemd/          webmail.service unit for production
-docker-compose.yml  local PostgreSQL 17
-```
-
-## Configuration
-
-Read by `src/config.ts` (see `.env.example`):
-
-| Variable | Required | Purpose |
+| Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | yes | PostgreSQL connection string |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | yes | Google OAuth client |
-| `APP_PASSWORD` | yes | Shared password that gates the login page |
-| `SESSION_SECRET` | yes | Cookie signing secret and AES-256-GCM key material; use ≥ 32 random bytes |
-| `BASE_URL` | yes | Public URL; `https://` enables `Secure` cookies |
-| `MAIL_FROM` | no | Override the `From` address when sending (defaults to the signed-in account) |
-| `PORT`, `HOST` | no | Listener address (defaults `8380`, `0.0.0.0`) |
+| `PORT`, `HOST` | `8380`, `127.0.0.1` | Listener |
+| `MAILO_DATA_DIR` | `./data` | `mailo.db` and `master.key` |
+| `MAILO_DIST_DIR` | `./frontend/dist` | Built web app |
+| `MAILO_MASTER_KEY` | generated | Encryption secret, instead of `master.key` |
 
-## API surface
+Back up the whole data directory. Without `master.key` the stored provider keys cannot be read. Run a single instance per database.
 
-All `/api/messages` routes require a session cookie.
+Forgotten password: `./mailo-server reset-password <username> <new-password>` (or `bun start reset-password …`).
 
-| Method & path | Action |
-|---|---|
-| `GET /api/messages` | List messages (`q` = Gmail search query, `maxResults`) |
-| `GET /api/messages/:id` | Fetch a message with decoded body |
-| `POST /api/messages/send` | Send plain-text mail (`to`, `subject`, `body`) |
-| `POST /api/messages/:id/archive`, `trash`, `untrash`, `spam`, `unspam`, `star`, `unstar`, `read`, `unread`, `move-to-inbox` | Label modifications |
-| `POST /api/messages/:id/delete` | Permanent delete |
-| `POST /auth/password` | Verify `APP_PASSWORD`, set gate cookie |
-| `GET /auth/login`, `GET /auth/callback` | Google OAuth2 flow with `state` verification |
-| `POST /auth/logout`, `GET /auth/me` | Session end / current user |
+## Development
 
-## Known limitations
+```bash
+bun run dev                    # server with --watch
+cd frontend && bun run dev     # Vite, proxying to the server
+bun test
+bun run lint && bun run typecheck
+```
 
-- Single-user by design: tokens are stored for the most recently signed-in Google account.
-- Plain-text sending only; no HTML compose, attachments, or drafts.
-- No push notifications; lists refresh on navigation.
-- The password-gate rate limiter keys on `x-forwarded-for` / `x-real-ip`; run behind a trusted reverse proxy that sets those headers.
+```
+src/core/        queue, dispatcher, router, sequencer, campaigns, suppression
+src/providers/   one adapter per provider
+src/routes/      app API, public API (v1), webhooks, unsubscribe and tracking
+src/shared/      types, CSV parsing and time zones, used by both sides
+frontend/        SolidJS app
+```
+
+Earlier versions of this repository were a Gmail webmail client. That code is in the history up to `3df89d7`; its PostgreSQL data is not migrated.
 
 ## License
 
