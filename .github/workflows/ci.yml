@@ -29,6 +29,8 @@ jobs:
       - name: Typecheck (backend + frontend)
         run: bun run typecheck
 
-      - name: Frontend build
-        working-directory: frontend
+      - name: Test
+        run: bun test
+
+      - name: Build (web app + binary)
         run: bun run build

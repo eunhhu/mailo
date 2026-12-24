@@ -1,23 +1,24 @@
-function required(key: string): string {
-	const value = process.env[key];
-	if (!value) {
-		throw new Error(`Missing required environment variable: ${key}`);
-	}
-	return value;
+import { join, resolve } from "node:path";
+
+/**
+ * Only process-level concerns live here. Everything about mail (provider keys,
+ * senders, public URL, limits) is registered inside the app and stored in SQLite.
+ */
+export interface Config {
+	port: number;
+	host: string;
+	dataDir: string;
+	distDir: string;
+	/** Optional override for the generated key file, for hosts with a secret manager. */
+	masterKey?: string;
 }
 
-export const config = {
-	databaseUrl: required("DATABASE_URL"),
-	appPassword: required("APP_PASSWORD"),
-	google: {
-		clientId: required("GOOGLE_CLIENT_ID"),
-		clientSecret: required("GOOGLE_CLIENT_SECRET"),
-		redirectUri: required("GOOGLE_REDIRECT_URI"),
-	},
-	mailFrom: process.env.MAIL_FROM || "",
-	sessionSecret: required("SESSION_SECRET"),
-	port: Number(process.env.PORT || "8380"),
-	host: process.env.HOST || "0.0.0.0",
-	baseUrl: required("BASE_URL"),
-	isSecure: (process.env.BASE_URL || "").startsWith("https://"),
-};
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
+	return {
+		port: Number(env.PORT || 8380),
+		host: env.HOST || "127.0.0.1",
+		dataDir: resolve(env.MAILO_DATA_DIR || join(process.cwd(), "data")),
+		distDir: resolve(env.MAILO_DIST_DIR || join(process.cwd(), "frontend", "dist")),
+		masterKey: env.MAILO_MASTER_KEY || undefined,
+	};
+}

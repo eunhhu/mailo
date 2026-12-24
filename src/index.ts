@@ -1,48 +1,61 @@
-import { join } from "node:path";
-import { cors } from "@elysiajs/cors";
-import { Elysia } from "elysia";
-import { config } from "./config";
-import { sql } from "./db/client";
-import { initializeDatabase } from "./db/schema";
-import { authRoutes } from "./routes/auth";
-import { messageRoutes } from "./routes/messages";
+import { createApp } from "./app";
+import { loadConfig } from "./config";
+import { Auth } from "./core/auth";
+import { createCtx } from "./core/ctx";
+import { Dispatcher } from "./core/dispatcher";
+import { pollMailboxes } from "./core/replies";
+import { MINUTE } from "./shared/time";
 
-await initializeDatabase(sql);
+const config = loadConfig();
+const ctx = createCtx(config);
+const auth = new Auth(ctx);
 
-const DIST_DIR = join(process.cwd(), "frontend", "dist");
-
-const app = new Elysia()
-	.use(
-		cors({
-			origin: config.baseUrl,
-			credentials: true,
-		}),
-	)
-	.use(authRoutes)
-	.use(messageRoutes)
-	.get("/assets/*", ({ params }) => {
-		return Bun.file(join(DIST_DIR, "assets", params["*"]));
-	})
-	.get("/*", () => Bun.file(join(DIST_DIR, "index.html")))
-	.onError(({ error, set }) => {
-		const message = "message" in error ? error.message : String(error);
-		if (
-			message === "Unauthorized" ||
-			message === "Session expired" ||
-			message === "Invalid access token"
-		) {
-			set.status = 401;
-			return { error: message };
-		}
-		console.error("Server error:", error);
-		set.status = 500;
-		return { error: "Internal server error" };
-	})
-	.listen({
-		port: config.port,
-		hostname: config.host,
+if (process.argv[2] === "reset-password") {
+	const [username, password] = process.argv.slice(3);
+	if (!username || !password) {
+		console.error("Usage: mailo reset-password <username> <new-password>");
+		process.exit(1);
+	}
+	const done = await auth.setPassword(username, password).catch((error: Error) => {
+		console.error(error.message);
+		process.exit(1);
 	});
+	console.log(
+		done ? "Password changed. All sessions were signed out." : `No such user: ${username}`,
+	);
+	process.exit(done ? 0 : 1);
+}
 
-console.log(`Mailo server running at http://${config.host}:${config.port}`);
+const dispatcher = new Dispatcher(ctx);
+const app = createApp(ctx, auth).listen({ port: config.port, hostname: config.host });
+dispatcher.start();
 
-export type App = typeof app;
+let polling = false;
+const poller = setInterval(async () => {
+	if (polling) return;
+	polling = true;
+	await pollMailboxes(ctx).catch((error) => console.error("mailbox poll failed:", error));
+	polling = false;
+}, MINUTE);
+
+console.log(
+	`Mailo is running at http://${config.host === "0.0.0.0" ? "localhost" : config.host}:${config.port}`,
+);
+if (!auth.configured()) {
+	console.log(
+		`\n  First run. Create your account at:\n  http://localhost:${config.port}/setup?code=${auth.setupCode}\n`,
+	);
+}
+
+let closing = false;
+async function shutdown(): Promise<void> {
+	if (closing) return;
+	closing = true;
+	clearInterval(poller);
+	await app.stop();
+	await dispatcher.stop();
+	ctx.db.close();
+	process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

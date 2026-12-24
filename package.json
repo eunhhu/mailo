@@ -1,8 +1,8 @@
 {
 	"name": "mailo",
-	"version": "0.1.0",
+	"version": "1.0.0",
 	"private": true,
-	"description": "Mailo — a single-user Gmail webmail client (Bun + Elysia + SolidJS + PostgreSQL).",
+	"description": "Mailo — a self-hosted mail pipeline: provider adapters, routing, sequences and a transactional API in one Bun process with SQLite.",
 	"type": "module",
 	"author": "eunhhu",
 	"license": "MIT",
@@ -14,23 +14,37 @@
 		"url": "https://github.com/eunhhu/mailo/issues"
 	},
 	"homepage": "https://github.com/eunhhu/mailo#readme",
-	"keywords": ["gmail", "webmail", "oauth2", "bun", "elysia", "solidjs", "postgres"],
+	"keywords": [
+		"email",
+		"cold-email",
+		"resend",
+		"ses",
+		"sendgrid",
+		"mailgun",
+		"bun",
+		"elysia",
+		"solidjs",
+		"sqlite"
+	],
 	"scripts": {
 		"dev": "bun run --watch src/index.ts",
+		"start": "bun run src/index.ts",
 		"build": "bash scripts/build.sh",
-		"setup-db": "bun run scripts/setup-db.ts",
+		"test": "bun test",
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",
-		"typecheck": "tsc --noEmit && cd frontend && npx tsc --noEmit"
+		"typecheck": "tsc --noEmit && cd frontend && bunx tsc --noEmit"
 	},
 	"dependencies": {
-		"elysia": "^1.2.25",
-		"@elysiajs/cors": "^1.2.0",
-		"postgres": "^3.4.5"
+		"elysia": "^1.4.25",
+		"imapflow": "^2.15.2",
+		"nodemailer": "^11.1.0",
+		"postal-mime": "^4.3.0"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^1.9.0",
-		"typescript": "^5.7.0",
-		"@types/bun": "^1.2.0"
+		"@biomejs/biome": "^1.9.4",
+		"@types/bun": "^1.3.9",
+		"@types/nodemailer": "^8.0.2",
+		"typescript": "^5.9.3"
 	}
 }
